@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::GetShellWindow,
 };
 
-const KEY: &str = r"SOFTWARE\RamDrive\Boot";
+const KEY: &str = r"SOFTWARE\PicoRam\Boot";
 const FAILED: &str = "Windows 起動時の RAM ディスク作成結果を確認できません。";
 
 fn valid_pair(pair: &str) -> bool {

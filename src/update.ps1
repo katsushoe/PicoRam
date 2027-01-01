@@ -21,7 +21,7 @@ function Get-Candidate($dir, [version]$current) {
         $client.Timeout = [TimeSpan]::FromSeconds(30)
         $client.MaxResponseContentBufferSize = 16MB
         $client.DefaultRequestHeaders.UserAgent.ParseAdd('PicoRam/'+$current)
-        $repo = 'katsushoe/RamDrive'
+        $repo = 'katsushoe/PicoRam'
         $response = $client.GetAsync('https://api.github.com/repos/'+$repo+'/releases/latest').GetAwaiter().GetResult()
         if ([int]$response.StatusCode -eq 404) { return 'UNAVAILABLE' }
         [void]$response.EnsureSuccessStatusCode()
@@ -37,7 +37,7 @@ function Get-StableVersion($release) {
     return [version]$Matches[1]
 }
 function Assert-Signature($candidate) {
-    $key = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($env:RAMDRIVE_PUBLIC),[Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob)
+    $key = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($env:PICORAM_PUBLIC),[Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob)
     try {
         $rsa = [Security.Cryptography.RSACng]::new($key)
         try {
@@ -64,13 +64,16 @@ function Confirm-Update($version) {
     return [Console]::ReadLine() -ceq 'GO'
 }
 function Invoke-Update {
-    $dir = (Get-ItemPropertyValue 'HKLM:\SOFTWARE\RamDrive' InstallDir).TrimEnd('\')
-    if ((Join-Path $dir 'ramdrive.exe') -ne $env:RAMDRIVE_APP) { throw 'Location' }
-    $state = 'HKCU:\Software\RamDrive'
+    $dir = (Get-ItemPropertyValue 'HKLM:\SOFTWARE\PicoRam' InstallDir).TrimEnd('\')
+    if ((Join-Path $dir 'picoram.exe') -ne $env:PICORAM_APP) { throw 'Location' }
+    $state = 'HKCU:\Software\PicoRam'
     $now = [DateTime]::UtcNow.Ticks
     $last = (Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue).LastUpdateAttempt
-    if ($env:RAMDRIVE_AUTO -eq '1' -and $last -and $now -gt $last -and $now-$last -lt [TimeSpan]::FromDays(1).Ticks) { return 'WAIT' }
-    $candidate = Get-Candidate $dir ([version]$env:RAMDRIVE_VERSION)
+    if ($null -eq $last) {
+        $last = (Get-ItemProperty -LiteralPath 'HKCU:\Software\RamDrive' -ErrorAction SilentlyContinue).LastUpdateAttempt
+    }
+    if ($env:PICORAM_AUTO -eq '1' -and $last -and $now -gt $last -and $now-$last -lt [TimeSpan]::FromDays(1).Ticks) { return 'WAIT' }
+    $candidate = Get-Candidate $dir ([version]$env:PICORAM_VERSION)
     if ($candidate -is [string]) { return $candidate }
     Assert-Signature $candidate
     $path = Join-Path $dir ([guid]::NewGuid().ToString()+'.msi')
@@ -78,7 +81,7 @@ function Invoke-Update {
     try {
         try { $stream.Write($candidate.Data,0,$candidate.Data.Length) } finally { $stream.Dispose() }
         Assert-Product $path $candidate.Version
-        $parent = [Diagnostics.Process]::GetProcessById([int]$env:RAMDRIVE_PID)
+        $parent = [Diagnostics.Process]::GetProcessById([int]$env:PICORAM_PID)
         if (!(Confirm-Update $candidate.Version) -or !$parent.WaitForExit(30000)) { return }
         try {
             if (!(Test-Path $state)) { [void](New-Item $state -Force) }
@@ -88,7 +91,7 @@ function Invoke-Update {
             $proc = Start-Process (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
             Set-ItemProperty $state LastUpdateResult ($candidate.Version.ToString()+' MSI '+$proc.ExitCode)
         } finally {
-            Start-Process -FilePath $env:RAMDRIVE_APP -WorkingDirectory $dir -WindowStyle Hidden
+            Start-Process -FilePath $env:PICORAM_APP -WorkingDirectory $dir -WindowStyle Hidden
         }
     } finally { [IO.File]::Delete($path) }
 }

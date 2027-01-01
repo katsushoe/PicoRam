@@ -1,6 +1,10 @@
 param([switch]$Initialize, [string]$Msi)
 $ErrorActionPreference = 'Stop'
-$name = 'Akatsukisoft.RamDrive.Update.v1'
+$name = 'Akatsukisoft.PicoRam.Update.v1'
+$legacy = 'Akatsukisoft.RamDrive.Update.v1'
+if (![Security.Cryptography.CngKey]::Exists($name) -and [Security.Cryptography.CngKey]::Exists($legacy)) {
+    $name = $legacy
+}
 $public = Join-Path $PSScriptRoot 'src/update-public.txt'
 if ($Initialize -and !(Test-Path -LiteralPath $public) -and ![Security.Cryptography.CngKey]::Exists($name)) {
     $options = [Security.Cryptography.CngKeyCreationParameters]::new()

@@ -63,9 +63,9 @@ fn run_task(setting: Option<&Setting>, expected: Option<&str>) -> aim::Result<Se
             "-Command",
             include_str!("startup.ps1").trim_start_matches('\u{feff}'),
         ])
-        .env("RAMDRIVE_APP", env::current_exe().map_err(|_| failed)?)
-        .env("RAMDRIVE_SETTING", value)
-        .env("RAMDRIVE_PREVIOUS", expected.unwrap_or_default())
+        .env("PICORAM_APP", env::current_exe().map_err(|_| failed)?)
+        .env("PICORAM_SETTING", value)
+        .env("PICORAM_PREVIOUS", expected.unwrap_or_default())
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -161,7 +161,7 @@ pub fn stage(message: &str) {
                     } else {
                         HKEY_CURRENT_USER
                     },
-                    aim::wide(r"Software\RamDrive").as_ptr(),
+                    aim::wide(crate::settings::KEY).as_ptr(),
                     aim::wide(if BOOT.get() {
                         "LastBootCreate"
                     } else {

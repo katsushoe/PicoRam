@@ -93,7 +93,7 @@ mod msi {
             let dir = PathBuf::from(OsString::from_wide(&root[..len]))
                 .join("Temp")
                 .join(format!(
-                    "RamDrive-{:08x}{:04x}{:04x}{:016x}",
+                    "PicoRam-{:08x}{:04x}{:04x}{:016x}",
                     id.data1,
                     id.data2,
                     id.data3,

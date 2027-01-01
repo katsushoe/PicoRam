@@ -1,11 +1,11 @@
 [package]
-name = "ramdrive"
-version = "0.11.4"
+name = "picoram"
+version = "0.11.8"
 edition = "2021"
 publish = false
 
 [lib]
-name = "ramdrive_setup"
+name = "picoram_setup"
 path = "src/setup.rs"
 crate-type = ["cdylib"]
 

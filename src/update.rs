@@ -1,9 +1,9 @@
+use crate::settings::{self, KEY};
 use crate::wide;
 use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     process::{ChildStdin, Command, Stdio},
-    ptr::null_mut,
     sync::Mutex,
 };
 use windows_sys::Win32::{
@@ -14,7 +14,6 @@ use windows_sys::Win32::{
 
 pub const FINISHED: u32 = WM_APP + 14;
 const TIMER: usize = 901;
-const KEY: &str = r"Software\RamDrive";
 const FLAG: &str = "UpdateDisabled";
 const FAILED: &str = "更新を確認できません。通信、インストール先、MSI と署名を確認してください。";
 
@@ -26,17 +25,10 @@ enum Check {
 static STATE: Mutex<Check> = Mutex::new(Check::Idle);
 
 pub unsafe fn enabled() -> bool {
-    let mut value = 0u32;
-    let result = RegGetValueW(
-        HKEY_CURRENT_USER,
-        wide(KEY).as_ptr(),
-        wide(FLAG).as_ptr(),
-        RRF_RT_REG_DWORD,
-        null_mut(),
-        (&mut value as *mut u32).cast(),
-        &mut 4,
-    );
-    result == ERROR_FILE_NOT_FOUND || (result == ERROR_SUCCESS && value == 0)
+    let mut value = [0; 4];
+    let (result, _) = settings::read(FLAG, RRF_RT_REG_DWORD, &mut value);
+    matches!(result, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        || (result == ERROR_SUCCESS && value == [0; 4])
 }
 
 pub unsafe fn schedule(h: HWND, retry: bool) {
@@ -77,11 +69,11 @@ fn check(auto: bool) -> Result<(String, ChildStdin), &'static str> {
             "-Command",
             include_str!("update.ps1"),
         ])
-        .env("RAMDRIVE_PUBLIC", include_str!("update-public.txt").trim())
-        .env("RAMDRIVE_VERSION", env!("CARGO_PKG_VERSION"))
-        .env("RAMDRIVE_PID", std::process::id().to_string())
-        .env("RAMDRIVE_AUTO", if auto { "1" } else { "0" })
-        .env("RAMDRIVE_APP", std::env::current_exe().map_err(|_| FAILED)?)
+        .env("PICORAM_PUBLIC", include_str!("update-public.txt").trim())
+        .env("PICORAM_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("PICORAM_PID", std::process::id().to_string())
+        .env("PICORAM_AUTO", if auto { "1" } else { "0" })
+        .env("PICORAM_APP", std::env::current_exe().map_err(|_| FAILED)?)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

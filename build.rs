@@ -1,7 +1,7 @@
 ﻿use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/ui.rc");
-    println!("cargo:rerun-if-changed=src/ramdrive.ico");
+    println!("cargo:rerun-if-changed=src/picoram.ico");
     println!("cargo:rerun-if-env-changed=RC");
     let rc = env::var_os("RC")
         .map(PathBuf::from)
@@ -24,5 +24,5 @@ fn main() {
         .status()
         .expect("Windows SDK rc.exe")
         .success());
-    println!("cargo:rustc-link-arg-bin=ramdrive={}", res.display());
+    println!("cargo:rustc-link-arg-bin=picoram={}", res.display());
 }

@@ -1,16 +1,17 @@
 # Run elevated on an installed copy. Use isolated names, never execute the test tasks.
 $ErrorActionPreference = 'Stop'
-$env:RAMDRIVE_APP = Join-Path (Get-ItemPropertyValue HKLM:\SOFTWARE\RamDrive InstallDir) 'ramdrive.exe'
-$prefix = 'RamDrive-Test-' + [guid]::NewGuid().ToString('N')
+$env:PICORAM_APP = Join-Path (Get-ItemPropertyValue HKLM:\SOFTWARE\PicoRam InstallDir) 'picoram.exe'
+$prefix = 'PicoRam-Test-' + [guid]::NewGuid().ToString('N')
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $source = Get-Content (Join-Path $PSScriptRoot '..\src\startup.ps1') -Raw
-$script = [scriptblock]::Create($source.Replace('RamDrive-Logon-',"$prefix-Logon-").Replace('RamDrive-Boot-',"$prefix-Boot-"))
+$source = $source.Replace('RamDrive-Logon-',"$prefix-OldLogon-").Replace('RamDrive-Boot-',"$prefix-OldBoot-")
+$script = [scriptblock]::Create($source.Replace('PicoRam-Logon-',"$prefix-Logon-").Replace('PicoRam-Boot-',"$prefix-Boot-"))
 $scheduler = New-Object -ComObject Schedule.Service
 $scheduler.Connect()
 $tasks = $scheduler.GetFolder('\')
 function Set-TestStartup($setting,$expected = '') {
-    $env:RAMDRIVE_SETTING = $setting
-    $env:RAMDRIVE_PREVIOUS = $expected
+    $env:PICORAM_SETTING = $setting
+    $env:PICORAM_PREVIOUS = $expected
     & $script
 }
 try {

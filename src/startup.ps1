@@ -1,34 +1,34 @@
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$installDir = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\RamDrive' -Name InstallDir
-$exe = Join-Path $installDir 'ramdrive.exe'
-if ($env:RAMDRIVE_APP -ne $exe -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installation required' }
-$name = 'RamDrive-Logon-' + $sid
-$bootName = 'RamDrive-Boot-' + $sid
+$installDir = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\PicoRam' -Name InstallDir
+$exe = Join-Path $installDir 'picoram.exe'
+if ($env:PICORAM_APP -ne $exe -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installation required' }
+$name = 'PicoRam-Logon-' + $sid
+$bootName = 'PicoRam-Boot-' + $sid
 $service = New-Object -ComObject Schedule.Service
 $service.Connect()
 $folder = $service.GetFolder('\')
 $profilePattern = '[D-Z]:\|[0-9]{1,10}\|(NTFS|exFAT)\|[01]\|[01]'
-function Get-OwnedTask($key,$source) {
+function Get-OwnedTask($key,$source,$expectedPath = $exe) {
     try { $item = $folder.GetTask($key) } catch {
         if ($_.Exception.HResult -eq -2147024894) { return }
         throw
     }
     $def = $item.Definition
     if ($def.RegistrationInfo.Source -ne $source -or $def.Actions.Count -ne 1 -or
-        $def.Actions.Item(1).Type -ne 0 -or $def.Actions.Item(1).Path -ne $exe) { throw 'Task conflict' }
+        $def.Actions.Item(1).Type -ne 0 -or $def.Actions.Item(1).Path -ne $expectedPath) { throw 'Task conflict' }
     return $item
 }
 function New-StartupTask($isBoot,$arguments) {
     $task = $service.NewTask(0)
     if ($isBoot) {
-        $task.RegistrationInfo.Source = 'RamDrive.Boot.v1'
+        $task.RegistrationInfo.Source = 'PicoRam.Boot.v1'
         $task.RegistrationInfo.Description = 'Create RAM disk at Windows startup'
         $task.Principal.UserId = 'S-1-5-18'
         $task.Principal.LogonType = 5
         $trigger = $task.Triggers.Create(8)
     } else {
-        $task.RegistrationInfo.Source = 'RamDrive.Logon.v1'
+        $task.RegistrationInfo.Source = 'PicoRam.Logon.v1'
         $task.RegistrationInfo.Description = 'PicoRam tray at user sign-in'
         $task.Principal.UserId = $sid
         $task.Principal.LogonType = 3
@@ -66,12 +66,17 @@ function Read-Setting($tray,$disk) {
     if ($arg -cmatch '^--tray [a-f0-9]{32}\z') { return '--logon' }
     return $arg
 }
-$old = Get-OwnedTask $name 'RamDrive.Logon.v1'
-$boot = Get-OwnedTask $bootName 'RamDrive.Boot.v1'
-$current = Read-Setting $old $boot
-$value = $env:RAMDRIVE_SETTING
+$old = Get-OwnedTask $name 'PicoRam.Logon.v1'
+$boot = Get-OwnedTask $bootName 'PicoRam.Boot.v1'
+$legacyName = 'RamDrive-Logon-' + $sid
+$legacyBootName = 'RamDrive-Boot-' + $sid
+$legacyExe = Join-Path $installDir 'ramdrive.exe'
+$legacyTray = Get-OwnedTask $legacyName 'RamDrive.Logon.v1' $legacyExe
+$legacyBoot = Get-OwnedTask $legacyBootName 'RamDrive.Boot.v1' $legacyExe
+$current = if ($old -or $boot) { Read-Setting $old $boot } else { Read-Setting $legacyTray $legacyBoot }
+$value = $env:PICORAM_SETTING
 if ($value -eq 'read') { return $current }
-if ($env:RAMDRIVE_PREVIOUS -and $current -cne $env:RAMDRIVE_PREVIOUS) { throw 'Task changed' }
+if ($env:PICORAM_PREVIOUS -and $current -cne $env:PICORAM_PREVIOUS) { throw 'Task changed' }
 if ($value -ne 'off' -and $value -cnotmatch ('^--logon( ' + $profilePattern + ')?\z')) { throw 'Invalid arguments' }
 $trayTask = $null
 $bootTask = $null
@@ -93,8 +98,16 @@ try {
     $bootChanged = $true
     Set-StartupTask $name $old $trayTask $sid 3
     $trayChanged = $true
-    $saved = Read-Setting (Get-OwnedTask $name 'RamDrive.Logon.v1') (Get-OwnedTask $bootName 'RamDrive.Boot.v1')
+    $saved = Read-Setting (Get-OwnedTask $name 'PicoRam.Logon.v1') (Get-OwnedTask $bootName 'PicoRam.Boot.v1')
     if ($saved -cne $value) { throw 'Registration mismatch' }
+    # Remove only the verified legacy pair after the new settings were checked.
+    if ($legacyBoot) { $folder.DeleteTask($legacyBootName,0) }
+    try {
+        if ($legacyTray) { $folder.DeleteTask($legacyName,0) }
+    } catch {
+        if ($legacyBoot) { Set-StartupTask $legacyBootName $null $legacyBoot.Definition 'S-1-5-18' 5 }
+        throw
+    }
     $saved
 } catch {
     try {

@@ -2,7 +2,9 @@
 mod aim;
 mod aim_query;
 mod boot;
+mod feedback;
 mod profile;
+mod settings;
 mod startup;
 mod template;
 use startup::Setting;
@@ -23,7 +25,7 @@ use windows_sys::Win32::{
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 struct Update {
-    message: String,
+    message: aim::Result<String>,
     status: aim::Result<aim::Status>,
 }
 static RESULT: Mutex<Option<Update>> = Mutex::new(None);
@@ -31,7 +33,7 @@ static CURRENT: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 const DONE: u32 = WM_APP + 1;
 
 unsafe fn show(h: HWND, s: &str) {
-    SetDlgItemTextW(h, 104, wide(s).as_ptr());
+    feedback::set(h, 104, s, false);
 }
 unsafe fn read(h: HWND, id: i32) -> String {
     let mut s = [0; 64];
@@ -87,16 +89,16 @@ unsafe fn init(h: HWND, target: isize) {
         let message = match Profile::load() {
             Ok(Some(p)) => {
                 apply_profile(h, &p);
-                "前回の作成設定を読み込みました。"
+                Ok("前回の作成設定を読み込みました。")
             }
-            Ok(None) => "最小容量は 64 MiB です。",
-            Err(()) => "設定を読み込めないため初期値を使用します。",
+            Ok(None) => Ok("最小容量は 64 MiB です。"),
+            Err(()) => Err("設定を読み込めないため初期値を使用します。"),
         };
         if target == -1 {
             configure(h, None);
         } else if (68..=90).contains(&target) {
             SendDlgItemMessageW(h, 101, CB_SETCURSEL, target as usize - b'D' as usize, 0);
-            start(h, 110, "一覧で選択したドライブを表示しています。");
+            start(h, 110, Ok("一覧で選択したドライブを表示しています。"));
         } else {
             start(h, 110, message);
         }
@@ -105,21 +107,24 @@ unsafe fn init(h: HWND, target: isize) {
     }
 }
 unsafe fn memory(h: HWND) {
-    SetDlgItemTextW(
-        h,
-        112,
-        wide(
-            &aim::free_memory()
-                .map(|m| format!("利用可能メモリ  {m} MiB　・　最小容量  64 MiB"))
-                .unwrap_or_else(|e| e),
-        )
-        .as_ptr(),
-    );
+    match aim::free_memory() {
+        Ok(m) => feedback::set(
+            h,
+            112,
+            &format!("利用可能メモリ  {m} MiB　・　最小容量  64 MiB"),
+            false,
+        ),
+        Err(e) => feedback::set(h, 112, &e, true),
+    }
 }
 unsafe fn finish(h: HWND, update: Update) {
     set_busy(h, false);
     memory(h);
-    show(h, &update.message);
+    match update.message {
+        Ok(text) => show(h, &text),
+        Err(text) => feedback::error(h, &text),
+    }
+    let failed = update.status.is_err();
     let description = match update.status {
         Ok(status) => {
             EnableWindow(GetDlgItem(h, 105), status.available as i32);
@@ -134,7 +139,7 @@ unsafe fn finish(h: HWND, update: Update) {
             e
         }
     };
-    SetDlgItemTextW(h, 111, wide(&description).as_ptr());
+    feedback::set(h, 111, &description, failed);
 }
 unsafe fn current_profile(h: HWND) -> Profile {
     let drive = read(h, 101);
@@ -154,7 +159,7 @@ unsafe fn current_profile(h: HWND) -> Profile {
         large,
     }
 }
-unsafe fn start(h: HWND, action: usize, message: &'static str) {
+unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static str>) {
     let remove = action == 106;
     let recreate = action == 113;
     let sync_size = recreate && SendDlgItemMessageW(h, 114, BM_GETCHECK, 0, 0) == 1;
@@ -171,7 +176,7 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
         };
         let prompt = if recreate {
             if let Err(e) = aim::validate_creation(&d, &size, &fs, kind, large) {
-                return show(h, &e);
+                return feedback::error(h, &e);
             }
             let mode = if kind == aim::Memory::Physical {
                 "物理メモリ (AWE)"
@@ -202,11 +207,11 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
     };
     set_busy(h, true);
     SendDlgItemMessageW(h, 114, BM_SETCHECK, 0, 0);
-    SetDlgItemTextW(h, 111, wide("確認中…").as_ptr());
+    feedback::set(h, 111, "確認中…", false);
     show(
         h,
         if action == 110 {
-            message
+            message.unwrap_or_else(|e| e)
         } else if remove {
             "解除しています…"
         } else if recreate {
@@ -218,24 +223,34 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
     let hwnd = h as usize;
     if thread::Builder::new()
         .spawn(move || {
+            let confirm = || {
+                SendMessageW(
+                    hwnd as HWND,
+                    CONFIRM_FORCE,
+                    d.as_bytes()[0] as usize,
+                    recreate as isize,
+                ) == 1
+            };
             let mut resize = None;
             let result = match target {
-                Some(id) if remove => aim::remove(&d, id),
-                None if action == 110 => Ok(message.to_string()),
+                Some(id) if remove => aim::remove(&d, id, || Ok(confirm())),
+                None if action == 110 => message.map(str::to_owned).map_err(str::to_owned),
                 other => match other {
                     Some(id) => sync_size
                         .then(|| startup::Resize::prepare(&d, &size))
                         .transpose()
                         .and_then(|plan| {
                             resize = plan;
-                            aim::recreate(&d, id, &size, &fs, kind, large)
+                            aim::recreate(&d, id, &size, &fs, kind, large, confirm)
                         }),
                     None => aim::create(&d, &size, &fs, kind, large),
                 }
-                .map(|created| {
+                .and_then(|created| {
                     let mut text = created.message;
                     let sync_result = resize.map(|plan| plan.commit());
-                    match template::apply(&created.root, true) {
+                    let copy = template::apply(&created.root, true);
+                    let mut failed = copy.is_err() || matches!(sync_result, Some(Err(_)));
+                    match copy {
                         Ok(true) => text.push_str("\r\n初期フォルダをコピーしました。"),
                         Ok(false) => {}
                         Err(e) => text = format!("{d} 作成済み。{e}"),
@@ -248,6 +263,7 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
                         large,
                     };
                     if !profile.save() {
+                        failed = true;
                         text.push_str("\r\n設定を保存できませんでした。");
                     }
                     match sync_result {
@@ -257,12 +273,15 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
                         ),
                         None => {}
                     }
-                    text
+                    if failed {
+                        Err(text)
+                    } else {
+                        Ok(text)
+                    }
                 }),
             };
-            let text = result.unwrap_or_else(|e| e);
             *RESULT.lock().unwrap() = Some(Update {
-                message: text,
+                message: result,
                 status: aim::inspect(&d),
             });
             SendMessageW(hwnd as HWND, DONE, 0, 0);
@@ -272,7 +291,7 @@ unsafe fn start(h: HWND, action: usize, message: &'static str) {
         finish(
             h,
             Update {
-                message: "処理を開始できませんでした。".into(),
+                message: Err("処理を開始できませんでした。".into()),
                 status: Err("「更新」で再試行してください。".into()),
             },
         );
@@ -313,7 +332,7 @@ unsafe fn configure(h: HWND, value: Option<Setting>) {
     {
         BUSY.store(false, Ordering::Relaxed);
         EnableWindow(GetDlgItem(h, 2), 1);
-        show(h, "設定処理を開始できませんでした。");
+        feedback::error(h, "設定処理を開始できませんでした。");
     }
 }
 unsafe fn save_options(h: HWND) {
@@ -324,7 +343,7 @@ unsafe fn save_options(h: HWND) {
     } else {
         let p = current_profile(h);
         if Profile::decode(&p.encode()).is_none() {
-            return show(
+            return feedback::error(
                 h,
                 "容量は 64 MiB 以上、大容量ファイル向けは 1024 MiB 以上を指定してください。",
             );
@@ -333,9 +352,65 @@ unsafe fn save_options(h: HWND) {
     };
     configure(h, Some(value));
 }
+const CONFIRM_FORCE: u32 = WM_APP + 3;
+const FORCE: usize = 601;
+
+unsafe extern "system" fn force_dialog(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            let drive = (l as u8) as char;
+            feedback::error(h, &format!("{drive}: ドライブを強制解除しますか？"));
+            if l & 0x100 != 0 {
+                SetDlgItemTextW(h, FORCE as i32, wide("強制解除して再作成").as_ptr());
+                SetDlgItemTextW(
+                    h,
+                    602,
+                    wide("再作成に失敗しても元のデータは復元できません。").as_ptr(),
+                );
+            }
+        }
+        WM_CTLCOLORSTATIC => return feedback::color(h, w, l),
+        WM_NCDESTROY => feedback::cleanup(h),
+        WM_CLOSE => {
+            EndDialog(h, IDCANCEL as isize);
+        }
+        WM_COMMAND if w == FORCE && l == GetDlgItem(h, FORCE as i32) as isize => {
+            EndDialog(h, FORCE as isize);
+        }
+        WM_COMMAND if w & 0xffff == IDCANCEL as usize => {
+            EndDialog(h, IDCANCEL as isize);
+        }
+        _ => return 0,
+    }
+    1
+}
+
+unsafe fn ask_force(h: HWND, letter: usize, recreate: bool) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    if !(b'D' as usize..=b'Z' as usize).contains(&letter)
+        || read(h, 101) != format!("{}:", letter as u8 as char)
+    {
+        return false;
+    }
+    let param = letter as isize | ((recreate as isize) << 8);
+    DialogBoxParamW(
+        GetModuleHandleW(std::ptr::null()),
+        600usize as _,
+        h,
+        Some(force_dialog),
+        param,
+    ) == FORCE as isize
+}
 unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
     match msg {
+        WM_CTLCOLORSTATIC => return feedback::color(h, w, _l),
+        WM_NCDESTROY => feedback::cleanup(h),
         WM_INITDIALOG => init(h, _l),
+        CONFIRM_FORCE => {
+            let approved = BUSY.load(Ordering::Relaxed) && ask_force(h, w, _l != 0);
+            SetWindowLongPtrW(h, DWLP_MSGRESULT as i32, approved as isize);
+            return 1;
+        }
         CONFIGURED => {
             let Some(result) = CONFIG.lock().unwrap().take() else {
                 return 0;
@@ -363,7 +438,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> is
                     options(h);
                     show(h, "ディスクは PC 全体で共有されます。初期コピーは本人のサインイン時に行います。");
                 }
-                Err(e) => show(h, &e),
+                Err(e) => feedback::error(h, &e),
             }
         }
         DONE => {
@@ -391,10 +466,10 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> is
                 show(h, "標準のセクターとクラスターを使用します。");
             }
             101 if w >> 16 == CBN_SELCHANGE as usize && GetDlgItem(h, 401).is_null() => {
-                start(h, 110, "")
+                start(h, 110, Ok(""))
             }
-            110 => start(h, 110, ""),
-            id @ (105..=106 | 113) => start(h, id, ""),
+            110 => start(h, 110, Ok("")),
+            id @ (105..=106 | 113) => start(h, id, Ok("")),
             2 => {
                 EndDialog(h, 0);
             }
@@ -448,6 +523,30 @@ fn main() {
 }
 
 #[test]
+fn force_dialog_defaults_to_cancel() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    unsafe {
+        for (flag, caption) in [(0, "強制解除する"), (0x100, "強制解除して再作成")] {
+            let h = CreateDialogParamW(
+                GetModuleHandleW(std::ptr::null()),
+                600usize as _,
+                null_mut(),
+                Some(force_dialog),
+                b'T' as isize | flag,
+            );
+            assert!(!h.is_null());
+            assert!(read(h, 104).contains("T:"));
+            assert_eq!(read(h, FORCE as i32), caption);
+            assert_eq!(
+                SendMessageW(h, DM_GETDEFID, 0, 0) & 0xffff,
+                IDCANCEL as isize
+            );
+            assert_eq!(GetNextDlgTabItem(h, null_mut(), 0), GetDlgItem(h, IDCANCEL));
+            assert_ne!(DestroyWindow(h), 0);
+        }
+    }
+}
+#[test]
 fn dialog_defaults_and_busy_state() {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     unsafe {
@@ -459,6 +558,58 @@ fn dialog_defaults_and_busy_state() {
             0,
         );
         assert!(!h.is_null());
+        let label = GetDlgItem(h, 104);
+        let original = SendMessageW(label, WM_GETFONT, 0, 0);
+        let msg = aim::aim_failure(&["-d", "-m", "R:"], 2);
+        finish(
+            h,
+            Update {
+                message: Err(msg.clone()),
+                status: Ok(aim::Status {
+                    available: false,
+                    id: None,
+                    description: "確認済み".into(),
+                }),
+            },
+        );
+        let mut displayed = vec![0; msg.encode_utf16().count() + 1];
+        GetWindowTextW(label, displayed.as_mut_ptr(), displayed.len() as i32);
+        assert_eq!(displayed, wide(&msg));
+        let bold = SendMessageW(label, WM_GETFONT, 0, 0);
+        assert_ne!(bold, original);
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let mut font = LOGFONTW::default();
+        assert_ne!(
+            GetObjectW(
+                bold as _,
+                size_of::<LOGFONTW>() as i32,
+                (&mut font as *mut LOGFONTW).cast()
+            ),
+            0
+        );
+        assert_eq!(font.lfWeight, FW_BOLD as i32);
+        let dc = GetDC(label);
+        assert_ne!(
+            SendMessageW(h, WM_CTLCOLORSTATIC, dc as usize, label as isize),
+            0
+        );
+        assert_eq!(GetTextColor(dc), 0x0000c0);
+        let mut bounds = RECT::default();
+        assert_ne!(GetClientRect(label, &mut bounds), 0);
+        let height = bounds.bottom;
+        let previous = SelectObject(dc, bold as _);
+        let lines_height = DrawTextW(
+            dc,
+            displayed.as_mut_ptr(),
+            -1,
+            &mut bounds,
+            DT_CALCRECT | DT_WORDBREAK,
+        );
+        SelectObject(dc, previous);
+        assert!(lines_height > 0 && lines_height <= height);
+        ReleaseDC(label, dc);
+        show(h, "作成しました。");
+        assert_eq!(SendMessageW(label, WM_GETFONT, 0, 0), original);
         assert_eq!(read(h, 101), "R:");
         assert_eq!(read(h, 102), "1024");
         assert!(read(h, 112).contains("MiB"));
@@ -513,7 +664,7 @@ fn dialog_defaults_and_busy_state() {
             finish(
                 h,
                 Update {
-                    message: String::new(),
+                    message: Ok(String::new()),
                     status,
                 },
             );

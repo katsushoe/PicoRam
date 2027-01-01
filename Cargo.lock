@@ -3,8 +3,8 @@
 version = 4
 
 [[package]]
-name = "ramdrive"
-version = "0.11.4"
+name = "picoram"
+version = "0.11.8"
 dependencies = [
  "windows-sys",
 ]

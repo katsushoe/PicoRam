@@ -26,7 +26,50 @@ fn timeout(args: &[&str]) -> Duration {
         180
     })
 }
-fn tool(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+// AIM uses its own exit codes, not Win32 system error numbers.
+pub(crate) fn aim_failure(args: &[&str], code: i32) -> String {
+    let drive = args
+        .windows(2)
+        .find(|p| p[0] == "-m")
+        .map(|p| p[1])
+        .unwrap_or("ディスク");
+    let action = match args.first().copied() {
+        Some("-d") => "解除",
+        Some("-D") => "強制解除",
+        Some("-a") => "作成",
+        _ => "確認",
+    };
+    let hint = match code {
+        2 if action == "解除" => {
+            "このドライブのファイルや一時フォルダを使っているアプリをすべて閉じてから再度実行してください。"
+        }
+        2 => "ディスクにアクセスできません。「更新」で状態を確認してください。",
+        1 | 9 | 12 | 14 => "「更新」でドライブ文字と使用状況を確認してください。",
+        4..=7 => "AIM に接続できません。再起動後も続く場合は MSI で修復してください。",
+        8 => "フォーマットに失敗しました。「ディスクの管理」で状態を確認してください。",
+        11 if action == "作成" => {
+            "メモリが不足しています。容量を小さくするか、アプリを閉じてください。"
+        }
+        11 => "メモリが不足しています。不要なアプリを閉じてください。",
+        _ => "「ディスクの管理」で状態を確認してください。",
+    };
+    format!("{drive} を{action}できません（AIM コード {code}）。\r\n{hint}")
+}
+#[derive(Debug)]
+enum Outcome {
+    Success(String),
+    Failed(i32),
+}
+impl Outcome {
+    fn output(self, args: &[&str]) -> Result<String> {
+        match self {
+            Self::Success(text) => Ok(text),
+            Self::Failed(code) => Err(aim_failure(args, code)),
+        }
+    }
+}
+
+fn tool(dir: &Path, args: &[&str], limit: Duration) -> Result<Outcome> {
     let exe = dir.join("aim_ll.exe");
     if !exe.is_file() || !dir.join("aimapi.dll").is_file() {
         return Err("AIM のツールがありません。PicoRam を修復してください。".into());
@@ -72,23 +115,20 @@ fn tool(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
         crate::startup::stage(&format!("AIM exit={status}"));
     }
     if !status.success() && !(args == ["-l"] && status.code() == Some(1)) {
-        return Err(match status.code() {
-            Some(4) => {
-                "AIM に接続できません。再起動が必要か確認し、未導入の場合は PicoRam の MSI で修復してください。".into()
-            }
-            _ => format!(
-                "AIM エラー（{}）。ドライバーとディスクの使用状況を確認してください。",
-                status
-            ),
-        });
+        return Ok(Outcome::Failed(status.code().unwrap_or(-1)));
     }
     let bytes = reader
         .join()
         .map_err(|_| "AIM 応答の取得に失敗しました。")?
         .map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(Outcome::Success(
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
 }
 fn run(args: &[&str]) -> Result<String> {
+    execute(args)?.output(args)
+}
+fn execute(args: &[&str]) -> Result<Outcome> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     tool(
         exe.parent().ok_or("配置先が不明です。")?,
@@ -265,9 +305,16 @@ pub fn recreate(
     fs: &str,
     kind: Memory,
     large: bool,
+    confirm: impl FnOnce() -> bool,
 ) -> Result<Created> {
     validate_creation(d, input, fs, kind, large)?;
-    remove(d, expected)?;
+    remove(d, expected, || {
+        if !confirm() {
+            return Ok(false);
+        }
+        validate_creation(d, input, fs, kind, large)?;
+        Ok(true)
+    })?;
     create(d, input, fs, kind, large).map_err(|e| format!("{d} は解除済みです。再作成失敗。{e}"))
 }
 pub fn create(d: &str, input: &str, fs: &str, kind: Memory, large: bool) -> Result<Created> {
@@ -317,13 +364,46 @@ fn wait_for_volume<T>(mut check: impl FnMut() -> Result<T>, limit: Duration) -> 
         }
     }
 }
-pub fn remove(d: &str, expected: Vec<u16>) -> Result<String> {
-    let bit = letter(d)?;
-    let (id, _, _) = verify(d)?;
-    if id != expected {
-        return Err("対象が変わったため解除を中止しました。".into());
+fn detach(
+    d: &str,
+    expected: &[u16],
+    mut identify: impl FnMut() -> Result<Vec<u16>>,
+    mut command: impl FnMut(&[&str]) -> Result<Outcome>,
+    confirm: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    let mut check = || -> Result<()> {
+        if identify()? != expected {
+            return Err("対象が変わったため解除を中止しました。".into());
+        }
+        Ok(())
+    };
+    check()?;
+    let normal = ["-d", "-m", d];
+    match command(&normal)? {
+        Outcome::Failed(2) => {
+            // Only a failed normal detach can offer force. Recheck across the modal prompt.
+            check()?;
+            if !confirm()? {
+                return Err(aim_failure(&normal, 2));
+            }
+            check()?;
+            let force = ["-D", "-m", d];
+            command(&force)?.output(&force)?;
+        }
+        other => {
+            other.output(&normal)?;
+        }
     }
-    run(&["-d", "-m", d])?;
+    Ok(())
+}
+
+pub fn remove(
+    d: &str,
+    expected: Vec<u16>,
+    confirm: impl FnOnce() -> Result<bool>,
+) -> Result<String> {
+    let bit = letter(d)?;
+    detach(d, &expected, || verify(d).map(|v| v.0), execute, confirm)?;
     let drives = unsafe { GetLogicalDrives() };
     if drives == 0 || drives & bit != 0 {
         return Err("解除を確認できません。使用中のファイルを閉じて確認してください。".into());
@@ -413,6 +493,100 @@ pub fn inspect(d: &str) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn force_requires_failed_detach_and_consent() {
+        for (code, consent, expected_calls, success) in [
+            (0, false, vec!["-d"], true),
+            (4, true, vec!["-d"], false),
+            (2, false, vec!["-d"], false),
+            (2, true, vec!["-d", "-D"], true),
+        ] {
+            let mut calls = Vec::new();
+            let mut prompted = false;
+            let result = detach(
+                "T:",
+                &[1],
+                || Ok(vec![1]),
+                |args| {
+                    assert_eq!(&args[1..], &["-m", "T:"]);
+                    calls.push(args[0].to_owned());
+                    if code == 0 || args[0] == "-D" {
+                        Ok(Outcome::Success(String::new()))
+                    } else {
+                        Ok(Outcome::Failed(code))
+                    }
+                },
+                || {
+                    prompted = true;
+                    Ok(consent)
+                },
+            );
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(prompted, code == 2);
+            assert_eq!(calls, expected_calls);
+        }
+    }
+
+    #[test]
+    fn changed_volume_never_gets_forced() {
+        for change in 1..=3 {
+            let mut checks = 0;
+            let mut calls = 0;
+            let result = detach(
+                "T:",
+                &[1],
+                || {
+                    checks += 1;
+                    Ok(vec![if checks == change { 2 } else { 1 }])
+                },
+                |args| {
+                    assert_eq!(args[0], "-d");
+                    calls += 1;
+                    Ok(Outcome::Failed(2))
+                },
+                || Ok(true),
+            );
+            assert!(result.unwrap_err().contains("対象が変わった"));
+            assert_eq!(calls, usize::from(change != 1));
+        }
+    }
+
+    #[test]
+    fn timeout_or_failed_force_stops_without_retry() {
+        let mut count = 0;
+        let result = detach(
+            "T:",
+            &[1],
+            || Ok(vec![1]),
+            |_| Err("timeout".into()),
+            || panic!("unexpected force"),
+        );
+        assert_eq!(result.unwrap_err(), "timeout");
+        let result = detach(
+            "T:",
+            &[1],
+            || Ok(vec![1]),
+            |_| {
+                count += 1;
+                Ok(Outcome::Failed(2))
+            },
+            || Ok(true),
+        );
+        assert!(result.unwrap_err().contains("強制解除できません"));
+        assert_eq!(count, 2);
+    }
+    #[test]
+    fn aim_errors_identify_operation_and_remedy() {
+        let detach = aim_failure(&["-d", "-m", "R:"], 2);
+        assert!(detach.contains("R: を解除") && detach.contains("一時フォルダ"));
+        assert!(!detach.contains("メモリ不足"));
+        let query = aim_failure(&["-l", "-m", "T:"], 2);
+        assert!(query.contains("T: を確認") && !query.contains("解除"));
+        let create = aim_failure(&["-a", "-s", "3072M", "-m", "R:", "-p", "fs=ntfs"], 11);
+        assert!(create.contains("R: を作成") && create.contains("メモリが不足"));
+        assert!(aim_failure(&["-l"], 4).contains("MSI で修復"));
+        assert!(aim_failure(&["-l"], 99).contains("コード 99"));
+    }
     #[test]
     fn slow_creation_and_delayed_mount() {
         assert!(timeout(&["-a"]) > Duration::from_secs(90));
@@ -524,6 +698,7 @@ mod tests {
             &["-l"],
             Duration::from_secs(15),
         )
+        .and_then(|out| out.output(&["-l"]))
         .unwrap_err();
         assert!(e.contains("MSI で修復"), "{e}");
     }
