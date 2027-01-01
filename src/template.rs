@@ -1,3 +1,4 @@
+use crate::settings::{self, KEY};
 use crate::{
     aim::{wide, Result},
     show,
@@ -16,7 +17,6 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::EnableWindow, Shell::*, WindowsAndMessaging::*},
 };
 
-const KEY: &str = r"Software\RamDrive";
 const NAME: &str = "TemplateV1";
 const INVALID: &str = "初期フォルダ設定を読み込めません。設定を保存し直してください。";
 const SOURCE: &str = "ローカルの読み取り可能なコピー元フォルダを指定してください。";
@@ -55,20 +55,10 @@ impl Config {
     }
     fn load() -> Result<Self> {
         let mut buf = [0u8; LIMIT * 4 + 3];
-        let mut n = buf.len() as u32;
-        match unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                wide(KEY).as_ptr(),
-                wide(NAME).as_ptr(),
-                RRF_RT_REG_BINARY,
-                null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut n,
-            )
-        } {
+        let (code, n) = settings::read(NAME, RRF_RT_REG_BINARY, &mut buf);
+        match code {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(Self::default()),
-            ERROR_SUCCESS => Self::decode(&buf[..n as usize]),
+            ERROR_SUCCESS => Self::decode(&buf[..n]),
             _ => Err(INVALID.into()),
         }
     }

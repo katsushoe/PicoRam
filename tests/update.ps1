@@ -28,7 +28,7 @@ foreach ($reply in 'GO','CANCEL','') {
     }
 }
 'PASS approval, cancellation and pipe closure'
-$env:RAMDRIVE_PUBLIC = Get-Content (Join-Path $root 'src/update-public.txt') -Raw
+$env:PICORAM_PUBLIC = Get-Content (Join-Path $root 'src/update-public.txt') -Raw
 $version = ([xml](Get-Content (Join-Path $root 'installer.wxs') -Raw)).Wix.Package.Version
 $msi = Join-Path $root "target/PicoRam-$version-x64.msi"
 function Assert-Rejected($action, $reason) {
@@ -55,7 +55,7 @@ try {
         Copy-Item -LiteralPath $LegacyMsi -Destination $copy
         $rsa = [Security.Cryptography.RSACng]::new(3072)
         try {
-            $env:RAMDRIVE_PUBLIC = [Convert]::ToBase64String($rsa.Key.Export([Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob))
+            $env:PICORAM_PUBLIC = [Convert]::ToBase64String($rsa.Key.Export([Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob))
             [IO.File]::WriteAllBytes("$copy.sig",$rsa.SignData([IO.File]::ReadAllBytes($copy),[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
         } finally { $rsa.Dispose() }
         $msi = $copy
@@ -74,10 +74,10 @@ try {
     Assert-Rejected { Assert-Signature $c } Signature
     'PASS release filtering, version ordering, signed MSI, product mismatch, modified MSI and signature'
     # A first installation has no LastUpdateAttempt value, even if the key exists.
-    $env:RAMDRIVE_AUTO = '1'
-    $env:RAMDRIVE_APP = Join-Path $temp 'ramdrive.exe'
-    $env:RAMDRIVE_VERSION = '0.0.1'
-    $env:RAMDRIVE_PID = $PID
+    $env:PICORAM_AUTO = '1'
+    $env:PICORAM_APP = Join-Path $temp 'picoram.exe'
+    $env:PICORAM_VERSION = '0.0.1'
+    $env:PICORAM_PID = $PID
     function Get-ItemPropertyValue($path,$name) {
         if ($name -eq 'InstallDir') { return $temp }
         throw 'Unexpected registry query'

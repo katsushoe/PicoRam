@@ -23,7 +23,7 @@ $previousFlags = $env:RUSTFLAGS
 try {
     # A clean Windows installation may not have the Visual C++ redistributable.
     $env:RUSTFLAGS = "$previousFlags -C target-feature=+crt-static".Trim()
-    cargo rustc --locked --release --bin ramdrive -- -C link-arg=/MANIFEST:EMBED -C "link-arg=/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
+    cargo rustc --locked --release --bin picoram -- -C link-arg=/MANIFEST:EMBED -C "link-arg=/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
     if ($LASTEXITCODE) { throw 'Build failed' }
     cargo build --locked --release --lib --features installer
     if ($LASTEXITCODE) { throw 'Driver setup build failed' }
@@ -36,7 +36,8 @@ $msi = "target/PicoRam-$version-x64.msi"
 if (Test-Path -LiteralPath "$msi.sig") { Remove-Item -LiteralPath "$msi.sig" }
 wix build -arch x64 installer.wxs -o $msi
 if ($LASTEXITCODE) { throw 'MSI failed' }
-if ([Security.Cryptography.CngKey]::Exists('Akatsukisoft.RamDrive.Update.v1')) {
+if ([Security.Cryptography.CngKey]::Exists('Akatsukisoft.PicoRam.Update.v1') -or
+    [Security.Cryptography.CngKey]::Exists('Akatsukisoft.RamDrive.Update.v1')) {
     ./sign-update.ps1 -Msi $msi
 } else {
     Write-Warning 'No update signing key. Local installation only.'

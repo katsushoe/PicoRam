@@ -78,7 +78,7 @@ fn test(root: &Path, n: usize, block: usize) -> io::Result<()> {
         *b = seed as u8;
     }
     for index in 0..n {
-        let path = root.join(format!("ramdrive-bench-{}-{index}.tmp", std::process::id()));
+        let path = root.join(format!("picoram-bench-{}-{index}.tmp", std::process::id()));
         let f = OpenOptions::new()
             .create_new(true)
             .read(true)

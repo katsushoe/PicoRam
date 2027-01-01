@@ -3,6 +3,7 @@ mod aim;
 mod aim_query;
 mod boot;
 mod profile;
+mod settings;
 mod startup;
 mod template;
 use startup::Setting;

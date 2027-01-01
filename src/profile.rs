@@ -1,7 +1,7 @@
 use crate::aim::{self, wide, Memory};
+use crate::settings::{self, KEY};
 use windows_sys::Win32::{Foundation::*, System::Registry::*};
 
-const KEY: &str = r"Software\RamDrive";
 const NAME: &str = "LastCreatedV1";
 
 #[derive(Debug, PartialEq)]
@@ -55,25 +55,12 @@ impl Profile {
     }
     pub fn load() -> Result<Option<Self>, ()> {
         let mut buf = [0u8; 48];
-        let mut len = buf.len() as u32;
-        let code = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                wide(KEY).as_ptr(),
-                wide(NAME).as_ptr(),
-                RRF_RT_REG_BINARY,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
+        let (code, len) = settings::read(NAME, RRF_RT_REG_BINARY, &mut buf);
         match code {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
-            ERROR_SUCCESS => {
-                Self::decode(std::str::from_utf8(&buf[..len as usize]).map_err(|_| ())?)
-                    .map(Some)
-                    .ok_or(())
-            }
+            ERROR_SUCCESS => Self::decode(std::str::from_utf8(&buf[..len]).map_err(|_| ())?)
+                .map(Some)
+                .ok_or(()),
             _ => Err(()),
         }
     }

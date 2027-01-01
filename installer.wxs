@@ -1,8 +1,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="PicoRam" Manufacturer="Akatsukisoft" Version="0.11.4" UpgradeCode="39B8919D-30F6-422A-A92E-C66DA48FF3DB" Scope="perMachine">
+  <Package Name="PicoRam" Manufacturer="Akatsukisoft" Version="0.11.5" UpgradeCode="39B8919D-30F6-422A-A92E-C66DA48FF3DB" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of PicoRam is installed."/>
     <MediaTemplate EmbedCab="yes"/>
-    <Binary Id="DriverSetup" SourceFile="target\release\ramdrive_setup.dll"/>
+    <Binary Id="DriverSetup" SourceFile="target\release\picoram_setup.dll"/>
     <CustomAction Id="EnsureAim" BinaryRef="DriverSetup" DllEntry="EnsureAim"
                   Execute="deferred" Impersonate="no" Return="check"/>
     <CustomAction Id="RemoveStartupTasks" BinaryRef="DriverSetup" DllEntry="RemoveStartupTasks"
@@ -12,16 +12,20 @@
       <Custom Action="EnsureAim" Before="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND &amp;Main=3"/>
     </InstallExecuteSequence>
     <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="RememberPath" Root="HKLM" Key="SOFTWARE\RamDrive" Name="InstallDir" Type="directory" Bitness="always64"/>
+      <RegistrySearch Id="RememberPath" Root="HKLM" Key="SOFTWARE\PicoRam" Name="InstallDir" Type="directory" Bitness="always64"/>
     </Property>
+    <Property Id="LEGACYINSTALLDIR" Secure="yes">
+      <RegistrySearch Id="PreviousPath" Root="HKLM" Key="SOFTWARE\RamDrive" Name="InstallDir" Type="directory" Bitness="always64"/>
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[LEGACYINSTALLDIR]" After="AppSearch" Condition="NOT INSTALLFOLDER AND LEGACYINSTALLDIR"/>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="PicoRam">
         <Component Id="App" Guid="*">
           <CreateFolder>
             <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"/>
           </CreateFolder>
-          <RegistryValue Root="HKLM" Key="SOFTWARE\RamDrive" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string"/>
-          <File Source="target\release\ramdrive.exe" KeyPath="yes">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\PicoRam" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string"/>
+          <File Source="target\release\picoram.exe" KeyPath="yes">
             <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="PicoRam" Advertise="yes" WorkingDirectory="INSTALLFOLDER"/>
           </File>
         </Component>
