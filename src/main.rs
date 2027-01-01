@@ -486,7 +486,9 @@ fn dialog_defaults_and_busy_state() {
                 }),
             },
         );
-        assert_eq!(read(h, 104), msg);
+        let mut displayed = vec![0; msg.encode_utf16().count() + 1];
+        GetWindowTextW(label, displayed.as_mut_ptr(), displayed.len() as i32);
+        assert_eq!(displayed, wide(&msg));
         let bold = SendMessageW(label, WM_GETFONT, 0, 0);
         assert_ne!(bold, original);
         use windows_sys::Win32::Graphics::Gdi::*;
@@ -506,6 +508,19 @@ fn dialog_defaults_and_busy_state() {
             0
         );
         assert_eq!(GetTextColor(dc), 0x0000c0);
+        let mut bounds = RECT::default();
+        assert_ne!(GetClientRect(label, &mut bounds), 0);
+        let height = bounds.bottom;
+        let previous = SelectObject(dc, bold as _);
+        let lines_height = DrawTextW(
+            dc,
+            displayed.as_mut_ptr(),
+            -1,
+            &mut bounds,
+            DT_CALCRECT | DT_WORDBREAK,
+        );
+        SelectObject(dc, previous);
+        assert!(lines_height > 0 && lines_height <= height);
         ReleaseDC(label, dc);
         show(h, "作成しました。");
         assert_eq!(SendMessageW(label, WM_GETFONT, 0, 0), original);
