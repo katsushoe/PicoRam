@@ -26,6 +26,34 @@ fn timeout(args: &[&str]) -> Duration {
         180
     })
 }
+// AIM uses its own exit codes, not Win32 system error numbers.
+pub(crate) fn aim_failure(args: &[&str], code: i32) -> String {
+    let drive = args
+        .windows(2)
+        .find(|p| p[0] == "-m")
+        .map(|p| p[1])
+        .unwrap_or("ディスク");
+    let action = match args.first().copied() {
+        Some("-d") => "解除",
+        Some("-a") => "作成",
+        _ => "確認",
+    };
+    let hint = match code {
+        2 if action == "解除" => {
+            "このドライブのファイルや一時フォルダを使うアプリを閉じてください。"
+        }
+        2 => "ディスクにアクセスできません。「更新」で状態を確認してください。",
+        1 | 9 | 12 | 14 => "「更新」でドライブ文字と使用状況を確認してください。",
+        4..=7 => "AIM に接続できません。再起動後も続く場合は MSI で修復してください。",
+        8 => "フォーマットに失敗しました。「ディスクの管理」で状態を確認してください。",
+        11 if action == "作成" => {
+            "メモリが不足しています。容量を小さくするか、アプリを閉じてください。"
+        }
+        11 => "メモリが不足しています。不要なアプリを閉じてください。",
+        _ => "「ディスクの管理」で状態を確認してください。",
+    };
+    format!("{drive} を{action}できません（AIM コード {code}）。\r\n{hint}")
+}
 fn tool(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
     let exe = dir.join("aim_ll.exe");
     if !exe.is_file() || !dir.join("aimapi.dll").is_file() {
@@ -72,15 +100,7 @@ fn tool(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
         crate::startup::stage(&format!("AIM exit={status}"));
     }
     if !status.success() && !(args == ["-l"] && status.code() == Some(1)) {
-        return Err(match status.code() {
-            Some(4) => {
-                "AIM に接続できません。再起動が必要か確認し、未導入の場合は PicoRam の MSI で修復してください。".into()
-            }
-            _ => format!(
-                "AIM エラー（{}）。ドライバーとディスクの使用状況を確認してください。",
-                status
-            ),
-        });
+        return Err(aim_failure(args, status.code().unwrap_or(-1)));
     }
     let bytes = reader
         .join()
@@ -413,6 +433,18 @@ pub fn inspect(d: &str) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aim_errors_identify_operation_and_remedy() {
+        let detach = aim_failure(&["-d", "-m", "R:"], 2);
+        assert!(detach.contains("R: を解除") && detach.contains("一時フォルダ"));
+        assert!(!detach.contains("メモリ不足"));
+        let query = aim_failure(&["-l", "-m", "T:"], 2);
+        assert!(query.contains("T: を確認") && !query.contains("解除"));
+        let create = aim_failure(&["-a", "-s", "3072M", "-m", "R:", "-p", "fs=ntfs"], 11);
+        assert!(create.contains("R: を作成") && create.contains("メモリが不足"));
+        assert!(aim_failure(&["-l"], 4).contains("MSI で修復"));
+        assert!(aim_failure(&["-l"], 99).contains("コード 99"));
+    }
     #[test]
     fn slow_creation_and_delayed_mount() {
         assert!(timeout(&["-a"]) > Duration::from_secs(90));

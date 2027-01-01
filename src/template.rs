@@ -1,7 +1,7 @@
 use crate::settings::{self, KEY};
 use crate::{
     aim::{wide, Result},
-    show,
+    feedback,
 };
 use std::{
     fs, io,
@@ -241,7 +241,7 @@ pub fn apply(root: &Path, manual: bool) -> Result<bool> {
 
 unsafe fn browse(h: HWND) {
     if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-        return show(h, "フォルダ選択画面を開けません。");
+        return feedback::error(h, "フォルダ選択画面を開けません。");
     }
     let title = wide("初期フォルダのコピー元を選択");
     let mut display = [0u16; 260];
@@ -258,7 +258,7 @@ unsafe fn browse(h: HWND) {
         if SHGetPathFromIDListEx(id, path.as_mut_ptr(), LIMIT as u32, 0) != 0 {
             SetDlgItemTextW(h, 502, path.as_ptr());
         } else {
-            show(h, SOURCE)
+            feedback::error(h, SOURCE)
         }
         CoTaskMemFree(id.cast());
     }
@@ -272,11 +272,13 @@ unsafe fn enable(h: HWND) {
         EnableWindow(GetDlgItem(h, id), tick(h, 501) as i32);
     }
 }
-pub unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _: LPARAM) -> isize {
+pub unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
     match msg {
+        WM_CTLCOLORSTATIC => return feedback::color(h, w, _l),
+        WM_NCDESTROY => feedback::cleanup(h),
         WM_INITDIALOG => {
             let c = Config::load().unwrap_or_else(|e| {
-                show(h, &e);
+                feedback::error(h, &e);
                 Config::default()
             });
             SendDlgItemMessageW(h, 502, 0x00c5, LIMIT - 1, 0);
@@ -313,7 +315,7 @@ pub unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _: LPARAM) ->
                     Ok(()) => {
                         EndDialog(h, 1);
                     }
-                    Err(e) => show(h, &e),
+                    Err(e) => feedback::error(h, &e),
                 }
             }
             _ => return 0,
