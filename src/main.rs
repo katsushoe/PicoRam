@@ -223,9 +223,17 @@ unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static s
     let hwnd = h as usize;
     if thread::Builder::new()
         .spawn(move || {
+            let confirm = || {
+                SendMessageW(
+                    hwnd as HWND,
+                    CONFIRM_FORCE,
+                    d.as_bytes()[0] as usize,
+                    recreate as isize,
+                ) == 1
+            };
             let mut resize = None;
             let result = match target {
-                Some(id) if remove => aim::remove(&d, id),
+                Some(id) if remove => aim::remove(&d, id, || Ok(confirm())),
                 None if action == 110 => message.map(str::to_owned).map_err(str::to_owned),
                 other => match other {
                     Some(id) => sync_size
@@ -233,7 +241,7 @@ unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static s
                         .transpose()
                         .and_then(|plan| {
                             resize = plan;
-                            aim::recreate(&d, id, &size, &fs, kind, large)
+                            aim::recreate(&d, id, &size, &fs, kind, large, confirm)
                         }),
                     None => aim::create(&d, &size, &fs, kind, large),
                 }
@@ -344,11 +352,65 @@ unsafe fn save_options(h: HWND) {
     };
     configure(h, Some(value));
 }
+const CONFIRM_FORCE: u32 = WM_APP + 3;
+const FORCE: usize = 601;
+
+unsafe extern "system" fn force_dialog(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            let drive = (l as u8) as char;
+            feedback::error(h, &format!("{drive}: ドライブを強制解除しますか？"));
+            if l & 0x100 != 0 {
+                SetDlgItemTextW(h, FORCE as i32, wide("強制解除して再作成").as_ptr());
+                SetDlgItemTextW(
+                    h,
+                    602,
+                    wide("再作成に失敗しても元のデータは復元できません。").as_ptr(),
+                );
+            }
+        }
+        WM_CTLCOLORSTATIC => return feedback::color(h, w, l),
+        WM_NCDESTROY => feedback::cleanup(h),
+        WM_CLOSE => {
+            EndDialog(h, IDCANCEL as isize);
+        }
+        WM_COMMAND if w == FORCE && l == GetDlgItem(h, FORCE as i32) as isize => {
+            EndDialog(h, FORCE as isize);
+        }
+        WM_COMMAND if w & 0xffff == IDCANCEL as usize => {
+            EndDialog(h, IDCANCEL as isize);
+        }
+        _ => return 0,
+    }
+    1
+}
+
+unsafe fn ask_force(h: HWND, letter: usize, recreate: bool) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    if !(b'D' as usize..=b'Z' as usize).contains(&letter)
+        || read(h, 101) != format!("{}:", letter as u8 as char)
+    {
+        return false;
+    }
+    let param = letter as isize | ((recreate as isize) << 8);
+    DialogBoxParamW(
+        GetModuleHandleW(std::ptr::null()),
+        600usize as _,
+        h,
+        Some(force_dialog),
+        param,
+    ) == FORCE as isize
+}
 unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> isize {
     match msg {
         WM_CTLCOLORSTATIC => return feedback::color(h, w, _l),
         WM_NCDESTROY => feedback::cleanup(h),
         WM_INITDIALOG => init(h, _l),
+        CONFIRM_FORCE => {
+            let approved = BUSY.load(Ordering::Relaxed) && ask_force(h, w, _l != 0);
+            SetWindowLongPtrW(h, DWLP_MSGRESULT as i32, approved as isize);
+            return 1;
+        }
         CONFIGURED => {
             let Some(result) = CONFIG.lock().unwrap().take() else {
                 return 0;
@@ -460,6 +522,30 @@ fn main() {
     }
 }
 
+#[test]
+fn force_dialog_defaults_to_cancel() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    unsafe {
+        for (flag, caption) in [(0, "強制解除する"), (0x100, "強制解除して再作成")] {
+            let h = CreateDialogParamW(
+                GetModuleHandleW(std::ptr::null()),
+                600usize as _,
+                null_mut(),
+                Some(force_dialog),
+                b'T' as isize | flag,
+            );
+            assert!(!h.is_null());
+            assert!(read(h, 104).contains("T:"));
+            assert_eq!(read(h, FORCE as i32), caption);
+            assert_eq!(
+                SendMessageW(h, DM_GETDEFID, 0, 0) & 0xffff,
+                IDCANCEL as isize
+            );
+            assert_eq!(GetNextDlgTabItem(h, null_mut(), 0), GetDlgItem(h, IDCANCEL));
+            assert_ne!(DestroyWindow(h), 0);
+        }
+    }
+}
 #[test]
 fn dialog_defaults_and_busy_state() {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
