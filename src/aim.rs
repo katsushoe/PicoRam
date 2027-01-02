@@ -414,6 +414,7 @@ pub struct Status {
     pub description: String,
     pub id: Option<Vec<u16>>,
     pub available: bool,
+    pub expandable: bool,
 }
 
 #[derive(Default)]
@@ -464,6 +465,7 @@ pub fn inspect(d: &str) -> Result<Status> {
             description: format!("{d} は未使用です。"),
             id: None,
             available: true,
+            expandable: false,
         });
     }
     // Only inspect fixed disks and RAM disks. Avoid querying network shares.
@@ -488,6 +490,7 @@ pub fn inspect(d: &str) -> Result<Status> {
         description: format!("{d}  {fs}  {mode}\r\n{space}"),
         id: Some(id),
         available: false,
+        expandable: fs == "NTFS" && kind == Memory::Virtual,
     })
 }
 #[cfg(test)]

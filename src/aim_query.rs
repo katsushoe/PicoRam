@@ -87,6 +87,10 @@ pub fn ready() -> bool {
 }
 
 pub fn memory(id: &[u16]) -> Option<Memory> {
+    device(id).map(|v| v.0)
+}
+
+pub fn device(id: &[u16]) -> Option<(Memory, u32, u64)> {
     let end = id.iter().position(|&c| c == 0)?;
     let mut path = id[..end].strip_suffix(&[b'\\' as u16])?.to_vec();
     path.push(0);
@@ -140,7 +144,7 @@ pub fn memory(id: &[u16]) -> Option<Memory> {
         if config.number & 0x00ff_ffff != number {
             return None;
         }
-        config.memory()
+        Some((config.memory()?, number, config.bytes as u64))
     }
 }
 

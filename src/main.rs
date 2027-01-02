@@ -2,6 +2,7 @@
 mod aim;
 mod aim_query;
 mod boot;
+mod expand;
 mod feedback;
 mod profile;
 mod settings;
@@ -45,7 +46,7 @@ unsafe fn set_busy(h: HWND, b: bool) {
     for id in [101, 102, 103, 108, 109, 110] {
         EnableWindow(GetDlgItem(h, id), (!b) as i32);
     }
-    for id in [105, 106, 113, 114] {
+    for id in [105, 106, 113, 114, 115] {
         EnableWindow(GetDlgItem(h, id), 0);
     }
 }
@@ -131,6 +132,7 @@ unsafe fn finish(h: HWND, update: Update) {
             EnableWindow(GetDlgItem(h, 106), status.id.is_some() as i32);
             EnableWindow(GetDlgItem(h, 113), status.id.is_some() as i32);
             EnableWindow(GetDlgItem(h, 114), status.id.is_some() as i32);
+            EnableWindow(GetDlgItem(h, 115), status.expandable as i32);
             *CURRENT.lock().unwrap() = status.id;
             status.description
         }
@@ -162,7 +164,8 @@ unsafe fn current_profile(h: HWND) -> Profile {
 unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static str>) {
     let remove = action == 106;
     let recreate = action == 113;
-    let sync_size = recreate && SendDlgItemMessageW(h, 114, BM_GETCHECK, 0, 0) == 1;
+    let expand = action == 115;
+    let sync_size = (recreate || expand) && SendDlgItemMessageW(h, 114, BM_GETCHECK, 0, 0) == 1;
     let Profile {
         drive: d,
         size,
@@ -170,11 +173,21 @@ unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static s
         kind,
         large,
     } = current_profile(h);
-    let target = if remove || recreate {
+    let target = if remove || recreate || expand {
         let Some(id) = CURRENT.lock().unwrap().clone() else {
             return;
         };
-        let prompt = if recreate {
+        let prompt = if expand {
+            let sync = if sync_size {
+                "成功後、自動作成の容量も変更します。"
+            } else {
+                "自動作成の容量は変更しません。"
+            };
+            if let Err(e) = expand::target(&size) {
+                return feedback::error(h, &e);
+            }
+            format!("{d} のデータを保持して合計 {size} MiB に拡張します。\nファイルシステムとメモリ方式は変わりません。\n{sync}\n\n重要なファイルは事前に別のドライブに保存してください。\n拡張しますか？")
+        } else if recreate {
             if let Err(e) = aim::validate_creation(&d, &size, &fs, kind, large) {
                 return feedback::error(h, &e);
             }
@@ -216,6 +229,8 @@ unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static s
             "解除しています…"
         } else if recreate {
             "再作成しています…"
+        } else if expand {
+            "データを保持したまま拡張しています…"
         } else {
             "作成しています…"
         },
@@ -233,6 +248,7 @@ unsafe fn start(h: HWND, action: usize, message: Result<&'static str, &'static s
             };
             let mut resize = None;
             let result = match target {
+                Some(id) if expand => expand::run(&d, &id, &size, sync_size),
                 Some(id) if remove => aim::remove(&d, id, || Ok(confirm())),
                 None if action == 110 => message.map(str::to_owned).map_err(str::to_owned),
                 other => match other {
@@ -469,7 +485,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: WPARAM, _l: LPARAM) -> is
                 start(h, 110, Ok(""))
             }
             110 => start(h, 110, Ok("")),
-            id @ (105..=106 | 113) => start(h, id, Ok("")),
+            id @ (105..=106 | 113 | 115) => start(h, id, Ok("")),
             2 => {
                 EndDialog(h, 0);
             }
@@ -567,6 +583,7 @@ fn dialog_defaults_and_busy_state() {
                 message: Err(msg.clone()),
                 status: Ok(aim::Status {
                     available: false,
+                    expandable: false,
                     id: None,
                     description: "確認済み".into(),
                 }),
@@ -633,6 +650,7 @@ fn dialog_defaults_and_busy_state() {
         SendMessageW(h, WM_COMMAND, 103 | (1 << 16), 0);
         assert_eq!(SendDlgItemMessageW(h, 109, BM_GETCHECK, 0, 0), 0);
         set_busy(h, true);
+        assert_eq!(IsWindowEnabled(GetDlgItem(h, 115)), 0);
         assert_eq!(
             windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(h, 106)),
             0
@@ -655,6 +673,7 @@ fn dialog_defaults_and_busy_state() {
             let status = if available || mounted {
                 Ok(aim::Status {
                     available,
+                    expandable: mounted,
                     id: mounted.then(|| vec![1]),
                     description: "確認済み".into(),
                 })
@@ -671,6 +690,7 @@ fn dialog_defaults_and_busy_state() {
             assert_eq!(IsWindowEnabled(GetDlgItem(h, 105)) != 0, available);
             assert_eq!(IsWindowEnabled(GetDlgItem(h, 106)) != 0, mounted);
             assert_eq!(IsWindowEnabled(GetDlgItem(h, 113)) != 0, mounted);
+            assert_eq!(IsWindowEnabled(GetDlgItem(h, 115)) != 0, mounted);
             assert_eq!(IsWindowEnabled(GetDlgItem(h, 114)) != 0, mounted);
             assert_eq!(SendDlgItemMessageW(h, 114, BM_GETCHECK, 0, 0), 0);
         }

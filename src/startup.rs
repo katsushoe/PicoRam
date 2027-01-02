@@ -47,29 +47,11 @@ fn run_task(setting: Option<&Setting>, expected: Option<&str>) -> aim::Result<Se
     let value = setting.map(Setting::value).unwrap_or_else(|| "read".into());
     let failed =
         "自動起動設定を確認できません。インストール先とタスク スケジューラを確認してください。";
-    let mut dir = [0u16; 512];
-    let n = unsafe {
-        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 512)
-    } as usize;
-    if n == 0 || n >= dir.len() {
-        return Err(failed.into());
-    }
-    let ps = std::path::PathBuf::from(String::from_utf16_lossy(&dir[..n]))
-        .join(r"WindowsPowerShell\v1.0\powershell.exe");
-    let mut child = Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("startup.ps1").trim_start_matches('\u{feff}'),
-        ])
+    let mut child = powershell(include_str!("startup.ps1"), failed)?
         .env("PICORAM_APP", env::current_exe().map_err(|_| failed)?)
         .env("PICORAM_SETTING", value)
         .env("PICORAM_PREVIOUS", expected.unwrap_or_default())
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .map_err(|_| failed)?;
     let start = Instant::now();
@@ -93,6 +75,30 @@ fn run_task(setting: Option<&Setting>, expected: Option<&str>) -> aim::Result<Se
         return Err(failed.into());
     }
     Ok(actual)
+}
+
+pub fn powershell(script: &str, failed: &str) -> aim::Result<Command> {
+    let mut dir = [0u16; 512];
+    let n = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 512)
+    } as usize;
+    if n == 0 || n >= dir.len() {
+        return Err(failed.into());
+    }
+    let ps = std::path::PathBuf::from(String::from_utf16_lossy(&dir[..n]))
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = Command::new(ps);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script.trim_start_matches('\u{feff}'),
+        ])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
 }
 
 pub struct Resize {
